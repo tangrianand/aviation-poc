@@ -1,0 +1,182 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
+  extensions = [vector]
+}
+
+enum EntityType {
+  AIRLINE
+  ENGINE_MRO
+  MRO
+}
+
+enum OutreachFit {
+  HOT
+  WARM
+  COLD
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+}
+
+model Airline {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  continent       String?
+  country         String?
+  tier            String?
+  fleetSize       Int?
+  homeAirport     String?
+  primaryMroName  String?
+  mroLocation     String?
+  primaryMroId    String?
+  primaryMro      Mro?     @relation("AirlinePrimaryMro", fields: [primaryMroId], references: [id], onDelete: SetNull)
+  website         String?
+  employees       String?
+  capabilities    String[] @default([])
+  customers       String[] @default([])
+  aiSummary       String?
+  strategicNotes  String?
+  score           Int      @default(3)
+  scoreReason     String?
+  sourceDataset   String   @default("AMC Airlines.xlsx")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  engineMros AirlineEngineMro[]
+
+  @@index([country])
+  @@index([continent])
+  @@index([fleetSize])
+  @@index([primaryMroId])
+}
+
+model EngineMro {
+  id             String       @id @default(cuid())
+  name           String       @unique
+  tier           String?
+  outreachFit    OutreachFit?
+  country        String?
+  region         String?
+  city           String?
+  parentCompany  String?
+  focusCategory  String?
+  services       String?
+  certifications String?
+  keyRationale   String?
+  website        String?
+  latestUpdate   String?
+  engineTypes    String[]     @default([])
+  employees      String?
+  capabilities   String[]     @default([])
+  customers      String[]     @default([])
+  aiSummary      String?
+  strategicNotes String?
+  score          Int          @default(3)
+  scoreReason    String?
+  sourceDataset  String       @default("AMC EngineMRO.xlsx")
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  airlines AirlineEngineMro[]
+  mros     MroEngineMro[]
+
+  @@index([country])
+  @@index([region])
+  @@index([outreachFit])
+}
+
+model Mro {
+  id                   String   @id @default(cuid())
+  name                 String   @unique
+  city                 String?
+  country              String?
+  region               String?
+  employees            String?
+  facilities           String?
+  notableStat          String?
+  website              String?
+  customerAirlineCount Int?
+  totalCustomerFleet   Int?
+  capabilities         String[] @default([])
+  customers            String[] @default([])
+  aiSummary            String?
+  strategicNotes       String?
+  score                Int      @default(3)
+  scoreReason          String?
+  sourceDataset        String   @default("AMC MRO.xlsx")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  airlines   Airline[]      @relation("AirlinePrimaryMro")
+  engineMros MroEngineMro[]
+
+  @@index([country])
+  @@index([region])
+}
+
+model AirlineEngineMro {
+  airlineId   String
+  engineMroId String
+  airline     Airline   @relation(fields: [airlineId], references: [id], onDelete: Cascade)
+  engineMro   EngineMro @relation(fields: [engineMroId], references: [id], onDelete: Cascade)
+
+  @@id([airlineId, engineMroId])
+}
+
+model MroEngineMro {
+  mroId       String
+  engineMroId String
+  mro         Mro       @relation(fields: [mroId], references: [id], onDelete: Cascade)
+  engineMro   EngineMro @relation(fields: [engineMroId], references: [id], onDelete: Cascade)
+
+  @@id([mroId, engineMroId])
+}
+
+model SearchDocument {
+  id         String     @id @default(cuid())
+  entityType EntityType
+  entityId   String
+  title      String
+  subtitle   String?
+  country    String?
+  region     String?
+  searchText String
+  metadata   Json       @default("{}")
+  embedding  Unsupported("vector(1536)")?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@unique([entityType, entityId])
+  @@index([entityType])
+  @@index([country])
+  @@index([region])
+}
+
+model Conversation {
+  id        String    @id @default(cuid())
+  title     String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  messages  Message[]
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           MessageRole
+  content        String
+  structured     Json?
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId])
+}
