@@ -1,12 +1,12 @@
 import Link from "next/link";
-import { Plane, Building2, Wrench, MessageSquare, Search } from "lucide-react";
+import { Plane, Wrench, Cog, MessageSquare, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const nav = [
   { href: "/", label: "Search", icon: Search },
   { href: "/chat", label: "Chat", icon: MessageSquare },
-  { href: "/companies", label: "Companies", icon: Building2 },
   { href: "/airlines", label: "Airlines", icon: Plane },
+  { href: "/engine-mros", label: "Engine MROs", icon: Cog },
   { href: "/mros", label: "MROs", icon: Wrench },
 ];
 

@@ -4,31 +4,6 @@ import {
   engineMroToCard,
   mroToCard,
 } from "@/features/companies/mappers";
-import type { EntityCard } from "@/lib/types";
-
-export async function listAllCompanyCards(limit = 60): Promise<EntityCard[]> {
-  const [airlines, engines, mros] = await Promise.all([
-    prisma.airline.findMany({
-      take: limit,
-      orderBy: [{ score: "desc" }, { fleetSize: "desc" }],
-      include: { primaryMro: true },
-    }),
-    prisma.engineMro.findMany({
-      take: limit,
-      orderBy: [{ score: "desc" }, { name: "asc" }],
-    }),
-    prisma.mro.findMany({
-      take: limit,
-      orderBy: [{ score: "desc" }, { totalCustomerFleet: "desc" }],
-    }),
-  ]);
-
-  return [
-    ...airlines.map(airlineToCard),
-    ...engines.map(engineMroToCard),
-    ...mros.map(mroToCard),
-  ].sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
-}
 
 export async function listAirlineCards() {
   const airlines = await prisma.airline.findMany({
@@ -80,13 +55,4 @@ export async function getEngineMroDetail(id: string) {
       mros: { include: { mro: true } },
     },
   });
-}
-
-export async function getDatasetCounts() {
-  const [airlines, engineMros, mros] = await Promise.all([
-    prisma.airline.count(),
-    prisma.engineMro.count(),
-    prisma.mro.count(),
-  ]);
-  return { airlines, engineMros, mros, total: airlines + engineMros + mros };
 }

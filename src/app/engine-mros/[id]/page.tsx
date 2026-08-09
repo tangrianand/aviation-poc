@@ -21,8 +21,11 @@ export default async function EngineMroDetailPage({
   return (
     <div className="mx-auto max-w-5xl space-y-8">
       <div className="space-y-3">
-        <Link href="/mros" className="text-sm text-slate-500 hover:text-teal-300">
-          ← MROs
+        <Link
+          href="/engine-mros"
+          className="text-sm text-slate-500 hover:text-teal-300"
+        >
+          ← Engine MROs
         </Link>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>

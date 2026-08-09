@@ -26,8 +26,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {[
             ["/", "Search"],
             ["/chat", "Chat"],
-            ["/companies", "Companies"],
             ["/airlines", "Airlines"],
+            ["/engine-mros", "Engine MROs"],
             ["/mros", "MROs"],
           ].map(([href, label]) => (
             <a
