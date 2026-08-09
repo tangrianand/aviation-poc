@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, Sparkles } from "lucide-react";
 import { motion } from "framer-motion";
@@ -9,8 +9,7 @@ import { Button } from "@/components/ui/button";
 import { AnswerPanel } from "@/components/search/answer-panel";
 import { EXAMPLE_PROMPTS } from "@/lib/types";
 import type { EntityCard, StructuredAnswer } from "@/lib/types";
-import { searchIntelligenceAction } from "@/actions/search";
-import { Skeleton } from "@/components/ui/skeleton";
+import { streamAsk } from "@/lib/ask-stream";
 
 export function SearchExperience() {
   const searchParams = useSearchParams();
@@ -19,31 +18,64 @@ export function SearchExperience() {
   const [query, setQuery] = useState(initial);
   const [answer, setAnswer] = useState<StructuredAnswer | null>(null);
   const [cards, setCards] = useState<EntityCard[]>([]);
+  const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const [isStreaming, setIsStreaming] = useState(false);
 
   useEffect(() => {
     if (!initial) return;
-    runSearch(initial);
+    void runSearch(initial);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function runSearch(value: string) {
+  async function runSearch(value: string) {
     const trimmed = value.trim();
-    if (!trimmed) return;
+    if (!trimmed || isStreaming) return;
     setError(null);
     setAnswer(null);
     setCards([]);
+    setStatus("retrieving");
+    setIsStreaming(true);
     router.replace(`/?q=${encodeURIComponent(trimmed)}`);
-    startTransition(async () => {
-      try {
-        const result = await searchIntelligenceAction(trimmed);
-        setAnswer(result.answer);
-        setCards(result.cards);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Search failed");
-      }
-    });
+
+    let streamed = "";
+
+    try {
+      await streamAsk(trimmed, {
+        persist: false,
+        onStatus: (s) => setStatus(s),
+        onRetrieval: ({ cards: nextCards, answer: skeleton }) => {
+          setCards(nextCards);
+          setAnswer(skeleton);
+          setStatus("generating");
+        },
+        onToken: (token) => {
+          streamed += token;
+          setAnswer((prev) =>
+            prev
+              ? { ...prev, summary: streamed, reasoning: "" }
+              : {
+                  summary: streamed,
+                  reasoning: "",
+                  supportingEntities: [],
+                  sources: [],
+                  followUps: [],
+                },
+          );
+        },
+        onDone: ({ cards: nextCards, answer: finalAnswer }) => {
+          setCards(nextCards);
+          setAnswer(finalAnswer);
+          setStatus(null);
+        },
+        onError: (message) => setError(message),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Search failed");
+    } finally {
+      setIsStreaming(false);
+      setStatus(null);
+    }
   }
 
   return (
@@ -69,7 +101,7 @@ export function SearchExperience() {
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            runSearch(query);
+            void runSearch(query);
           }}
         >
           <div className="relative">
@@ -82,10 +114,10 @@ export function SearchExperience() {
             <Button
               type="submit"
               size="lg"
-              disabled={isPending || !query.trim()}
+              disabled={isStreaming || !query.trim()}
               className="absolute bottom-3 right-3"
             >
-              {isPending ? (
+              {isStreaming ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Sparkles className="h-4 w-4" />
@@ -102,7 +134,7 @@ export function SearchExperience() {
               type="button"
               onClick={() => {
                 setQuery(prompt);
-                runSearch(prompt);
+                void runSearch(prompt);
               }}
               className="rounded-full border border-slate-800 bg-slate-900/60 px-4 py-2 text-left text-sm text-slate-300 transition hover:border-teal-500/40 hover:text-teal-200"
             >
@@ -118,29 +150,27 @@ export function SearchExperience() {
         </div>
       ) : null}
 
-      {isPending ? (
-        <div className="space-y-4">
-          <Skeleton className="h-40 w-full" />
-          <div className="grid gap-4 md:grid-cols-3">
-            <Skeleton className="h-64" />
-            <Skeleton className="h-64" />
-            <Skeleton className="h-64" />
-          </div>
-        </div>
+      {status && !answer ? (
+        <p className="text-sm text-slate-400">
+          {status === "retrieving"
+            ? "Retrieving relevant companies…"
+            : "Generating answer…"}
+        </p>
       ) : null}
 
       {answer ? (
         <motion.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
+          transition={{ duration: 0.25 }}
         >
           <AnswerPanel
             answer={answer}
             cards={cards}
+            isStreaming={isStreaming}
             onFollowUp={(q) => {
               setQuery(q);
-              runSearch(q);
+              void runSearch(q);
             }}
           />
         </motion.div>

@@ -1,10 +1,11 @@
-import { CompanyCard } from "@/components/companies/company-card";
-import { listAirlineCards } from "@/features/companies/queries";
+import { AirlineInfiniteList } from "@/components/companies/airline-infinite-list";
+import { listAirlineCardsPage } from "@/features/companies/queries";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
 
 export default async function AirlinesPage() {
-  const airlines = await listAirlineCards();
+  const { items, total, page, pageSize, totalPages } =
+    await listAirlineCardsPage(1);
 
   return (
     <div className="mx-auto max-w-7xl space-y-8">
@@ -13,14 +14,17 @@ export default async function AirlinesPage() {
           Airlines
         </h2>
         <p className="mt-2 text-sm text-slate-400">
-          {airlines.length} operators from the Global Fleet Intelligence report.
+          {total} operators from the Global Fleet Intelligence report. Scroll to
+          load more.
         </p>
       </div>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {airlines.map((company) => (
-          <CompanyCard key={company.id} company={company} />
-        ))}
-      </div>
+      <AirlineInfiniteList
+        initialItems={items}
+        initialPage={page}
+        total={total}
+        pageSize={pageSize}
+        totalPages={totalPages}
+      />
     </div>
   );
 }

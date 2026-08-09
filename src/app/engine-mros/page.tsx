@@ -1,7 +1,7 @@
 import { CompanyCard } from "@/components/companies/company-card";
 import { listEngineMroCards } from "@/features/companies/queries";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
 
 export default async function EngineMrosPage() {
   const engines = await listEngineMroCards();

@@ -75,7 +75,7 @@ export function inferFiltersFromQuery(query: string): SearchFilters {
 
 export async function retrieveRelevantEntities(
   query: string,
-  limit = 12,
+  limit = 8,
   explicitFilters?: SearchFilters,
 ): Promise<RetrievedHit[]> {
   const filters = { ...inferFiltersFromQuery(query), ...explicitFilters };
@@ -252,77 +252,94 @@ type MroContext = {
 
 function formatAirlineContext(a: AirlineContext): string {
   return [
-    `Type: Airline`,
+    `Type: Airline | ID: ${a.id}`,
     `Name: ${a.name}`,
-    `Country: ${a.country ?? "n/a"}`,
-    `Continent: ${a.continent ?? "n/a"}`,
-    `Tier: ${a.tier ?? "n/a"}`,
-    `Fleet size: ${a.fleetSize ?? "n/a"}`,
-    `Home airport: ${a.homeAirport ?? "n/a"}`,
+    `Country/Continent: ${a.country ?? "n/a"} / ${a.continent ?? "n/a"}`,
+    `Tier: ${a.tier ?? "n/a"} | Fleet: ${a.fleetSize ?? "n/a"} | Airport: ${a.homeAirport ?? "n/a"}`,
     `Primary MRO: ${a.primaryMro?.name ?? a.primaryMroName ?? "n/a"}`,
-    `Score: ${a.score}/5 (${a.scoreReason ?? ""})`,
-    `Summary: ${a.aiSummary ?? ""}`,
-    `Source: ${a.sourceDataset}`,
-    `ID: ${a.id}`,
+    `Score: ${a.score}/5 | Source: ${a.sourceDataset}`,
+    `Summary: ${(a.aiSummary ?? "").slice(0, 220)}`,
   ].join("\n");
 }
 
 function formatEngineContext(engine: EngineContext): string {
   return [
-    `Type: Engine MRO`,
+    `Type: Engine MRO | ID: ${engine.id}`,
     `Name: ${engine.name}`,
-    `Outreach fit: ${engine.outreachFit ?? "n/a"}`,
-    `Country/Region: ${engine.country ?? "n/a"} / ${engine.region ?? "n/a"}`,
-    `Services: ${engine.services ?? "n/a"}`,
-    `Engine types: ${engine.engineTypes.join(", ") || "n/a"}`,
-    `Rationale: ${engine.keyRationale ?? "n/a"}`,
-    `Score: ${engine.score}/5 (${engine.scoreReason ?? ""})`,
-    `Source: ${engine.sourceDataset}`,
-    `ID: ${engine.id}`,
+    `Outreach: ${engine.outreachFit ?? "n/a"} | ${engine.country ?? "n/a"} / ${engine.region ?? "n/a"}`,
+    `Engines: ${engine.engineTypes.join(", ") || "n/a"}`,
+    `Services: ${(engine.services ?? "n/a").slice(0, 180)}`,
+    `Rationale: ${(engine.keyRationale ?? "n/a").slice(0, 220)}`,
+    `Score: ${engine.score}/5 | Source: ${engine.sourceDataset}`,
   ].join("\n");
 }
 
 function formatMroContext(mro: MroContext): string {
   return [
-    `Type: MRO`,
+    `Type: MRO | ID: ${mro.id}`,
     `Name: ${mro.name}`,
-    `Location: ${mro.city ?? "n/a"}, ${mro.country ?? "n/a"}`,
-    `Employees: ${mro.employees ?? "n/a"}`,
-    `Facilities: ${mro.facilities ?? "n/a"}`,
-    `Notable: ${mro.notableStat ?? "n/a"}`,
-    `Customer airlines: ${mro.customerAirlineCount ?? "n/a"}`,
-    `Customer fleet: ${mro.totalCustomerFleet ?? "n/a"}`,
-    `Score: ${mro.score}/5 (${mro.scoreReason ?? ""})`,
-    `Source: ${mro.sourceDataset}`,
-    `ID: ${mro.id}`,
+    `Location: ${mro.city ?? "n/a"}, ${mro.country ?? "n/a"} | Employees: ${mro.employees ?? "n/a"}`,
+    `Facilities: ${(mro.facilities ?? "n/a").slice(0, 140)}`,
+    `Notable: ${(mro.notableStat ?? "n/a").slice(0, 160)}`,
+    `Customers: ${mro.customerAirlineCount ?? "n/a"} airlines / ${mro.totalCustomerFleet ?? "n/a"} fleet`,
+    `Score: ${mro.score}/5 | Source: ${mro.sourceDataset}`,
   ].join("\n");
 }
 
-export async function answerWithContext(
+export function answerSkeletonFromHits(
+  hits: RetrievedHit[],
+  summary = "",
+  reasoning = "",
+): StructuredAnswer {
+  return {
+    summary,
+    reasoning,
+    supportingEntities: hits.slice(0, 8).map((h) => ({
+      entityType: h.entityType,
+      entityId: h.entityId,
+      name: h.title,
+      whyRelevant: "Top semantic match for this question.",
+    })),
+    sources: hits.slice(0, 8).map((h) => ({
+      entityType: h.entityType,
+      entityId: h.entityId,
+      name: h.title,
+      sourceDataset: h.sourceDataset,
+    })),
+    followUps: [
+      "Which of these are the warmest prospects?",
+      "Filter this list to Europe only.",
+      "Show similar companies to the top result.",
+    ],
+  };
+}
+
+/** Stream a ChatGPT-style prose answer; companies/sources come from retrieval hits. */
+export async function streamAnswerWithContext(
   query: string,
   hits: RetrievedHit[],
   history: Array<{ role: "user" | "assistant"; content: string }> = [],
+  onToken: (token: string) => void,
 ): Promise<StructuredAnswer> {
   const context = hits.map((h, i) => `[#${i + 1}]\n${h.contextBlock}`).join("\n\n");
 
   const system = `You are AM Craft's aviation sales intelligence copilot.
 Answer ONLY using the provided context records. Never invent companies.
-Return strict JSON with keys:
-summary (string),
-reasoning (string),
-supportingEntities (array of {entityType, entityId, name, whyRelevant}),
-sources (array of {entityType, entityId, name, sourceDataset}),
-followUps (array of 3 short follow-up questions).
-entityType must be one of AIRLINE, ENGINE_MRO, MRO.
-Use the exact IDs and source datasets from context.`;
+Write a clear, helpful answer in plain prose (not JSON).
+Structure the reply as:
+1) A short summary (2-4 sentences)
+2) A blank line
+3) A brief "Why this matters" section (2-3 sentences)
+Keep it concise and sales-useful.`;
 
   const completion = await getOpenAI().chat.completions.create({
     model: CHAT_MODEL,
-    temperature: 0.2,
-    response_format: { type: "json_object" },
+    temperature: 0.3,
+    max_tokens: 700,
+    stream: true,
     messages: [
       { role: "system", content: system },
-      ...history.slice(-6),
+      ...history.slice(-4),
       {
         role: "user",
         content: `Question: ${query}\n\nContext:\n${context || "No matching records."}`,
@@ -330,40 +347,33 @@ Use the exact IDs and source datasets from context.`;
     ],
   });
 
-  const raw = completion.choices[0]?.message?.content ?? "{}";
-  const parsed = JSON.parse(raw) as StructuredAnswer;
+  let full = "";
+  for await (const chunk of completion) {
+    const token = chunk.choices[0]?.delta?.content ?? "";
+    if (!token) continue;
+    full += token;
+    onToken(token);
+  }
 
-  if (!parsed.supportingEntities?.length && hits.length) {
-    parsed.supportingEntities = hits.slice(0, 5).map((h) => ({
-      entityType: h.entityType,
-      entityId: h.entityId,
-      name: h.title,
-      whyRelevant: "Retrieved as a top semantic match for this question.",
-    }));
-  }
-  if (!parsed.sources?.length && hits.length) {
-    parsed.sources = hits.slice(0, 8).map((h) => ({
-      entityType: h.entityType,
-      entityId: h.entityId,
-      name: h.title,
-      sourceDataset: h.sourceDataset,
-    }));
-  }
-  if (!parsed.followUps?.length) {
-    parsed.followUps = [
-      "Which of these are the warmest prospects?",
-      "Filter this list to Europe only.",
-      "Show similar companies to the top result.",
-    ];
-  }
+  const parts = full.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const summary = parts[0] || full || "No summary generated.";
+  const reasoning =
+    parts.slice(1).join("\n\n") ||
+    "Based on the closest matching records retrieved from AM Craft datasets.";
 
   return {
-    summary: parsed.summary || "No summary generated.",
-    reasoning: parsed.reasoning || "Insufficient context to expand reasoning.",
-    supportingEntities: parsed.supportingEntities || [],
-    sources: parsed.sources || [],
-    followUps: parsed.followUps || [],
+    ...answerSkeletonFromHits(hits, summary, reasoning),
+    summary,
+    reasoning,
   };
+}
+
+export async function answerWithContext(
+  query: string,
+  hits: RetrievedHit[],
+  history: Array<{ role: "user" | "assistant"; content: string }> = [],
+): Promise<StructuredAnswer> {
+  return streamAnswerWithContext(query, hits, history, () => undefined);
 }
 
 export async function runSalesQuery(query: string): Promise<{
