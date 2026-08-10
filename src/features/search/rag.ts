@@ -8,6 +8,7 @@ import {
   mroToCard,
 } from "@/features/companies/mappers";
 import { CHAT_MODEL, getOpenAI } from "@/lib/openai";
+import { namesLikelyMatch } from "@/lib/name-match";
 
 export type RetrievedHit = {
   entityType: EntityType;
@@ -32,11 +33,7 @@ type SearchDocRow = {
   distance: number;
 };
 
-const EUROPE_ALIASES = new Set([
-  "europe",
-  "eu",
-  "european",
-]);
+const EUROPE_ALIASES = new Set(["europe", "eu", "european"]);
 
 export function inferFiltersFromQuery(query: string): SearchFilters {
   const q = query.toLowerCase();
@@ -49,24 +46,53 @@ export function inferFiltersFromQuery(query: string): SearchFilters {
     filters.entityTypes = ["MRO", "ENGINE_MRO"];
   }
 
-  if (EUROPE_ALIASES.has("europe") && (q.includes("europe") || q.includes("european"))) {
+  if ([...EUROPE_ALIASES].some((alias) => q.includes(alias))) {
     filters.region = "Europe";
   }
 
-  const fleetMatch = q.match(/more than\s+(\d+)/) || q.match(/over\s+(\d+)/) || q.match(/>(\d+)/);
+  const fleetMatch =
+    q.match(/more than\s+(\d+)/) ||
+    q.match(/over\s+(\d+)/) ||
+    q.match(/>(\d+)/) ||
+    q.match(/(\d+)\+\s*aircraft/);
   if (fleetMatch) {
     filters.minFleetSize = Number(fleetMatch[1]);
-    filters.entityTypes = ["AIRLINE"];
   }
 
-  if (q.includes("warm prospect") || q.includes("warm prospects") || q.includes("hot prospect")) {
+  const wantsWarm =
+    q.includes("warm prospect") ||
+    q.includes("warm prospects") ||
+    q.includes("hot prospect") ||
+    q.includes("hot prospects") ||
+    (q.includes("warm") && (q.includes("mro") || q.includes("primary")));
+
+  if (wantsWarm) {
     filters.warmProspects = true;
-    filters.outreachFit = q.includes("hot") && !q.includes("warm") ? ["HOT"] : ["HOT", "WARM"];
-    filters.entityTypes = ["ENGINE_MRO"];
+    filters.outreachFit =
+      q.includes("hot") && !q.includes("warm") ? ["HOT"] : ["HOT", "WARM"];
   }
 
   if (q.includes("leap")) {
     filters.engineType = "LEAP";
+    if (!filters.minFleetSize) filters.entityTypes = ["ENGINE_MRO"];
+  }
+
+  // Cross-dataset: fleet + warm/primary MRO — handled by join retrieval
+  const wantsPrimaryMroLink =
+    q.includes("primary mro") ||
+    q.includes("primary mros") ||
+    (q.includes("warm") && q.includes("airline"));
+
+  if (filters.minFleetSize != null && filters.warmProspects && wantsPrimaryMroLink) {
+    filters.crossLink = "fleet_warm_primary_mro";
+    delete filters.entityTypes;
+  } else if (filters.minFleetSize != null && filters.warmProspects) {
+    // Still treat as cross-link when both signals present
+    filters.crossLink = "fleet_warm_primary_mro";
+    delete filters.entityTypes;
+  } else if (filters.minFleetSize != null) {
+    filters.entityTypes = ["AIRLINE"];
+  } else if (filters.warmProspects) {
     filters.entityTypes = ["ENGINE_MRO"];
   }
 
@@ -79,6 +105,15 @@ export async function retrieveRelevantEntities(
   explicitFilters?: SearchFilters,
 ): Promise<RetrievedHit[]> {
   const filters = { ...inferFiltersFromQuery(query), ...explicitFilters };
+
+  if (filters.crossLink === "fleet_warm_primary_mro" && filters.minFleetSize != null) {
+    return retrieveFleetWithWarmPrimaryMro(
+      filters.minFleetSize,
+      filters.outreachFit ?? ["HOT", "WARM"],
+      limit,
+    );
+  }
+
   const embedding = await createEmbedding(query);
   const vector = embeddingToSql(embedding);
 
@@ -92,7 +127,9 @@ export async function retrieveRelevantEntities(
     paramIndex += 1;
   }
   if (filters.region) {
-    conditions.push(`("region" ILIKE $${paramIndex} OR "country" ILIKE $${paramIndex})`);
+    conditions.push(
+      `("region" ILIKE $${paramIndex} OR "country" ILIKE $${paramIndex})`,
+    );
     params.push(`%${filters.region}%`);
     paramIndex += 1;
   }
@@ -117,7 +154,9 @@ export async function retrieveRelevantEntities(
   }
   if (filters.minFleetSize != null) {
     conditions.push(`"entityType" = 'AIRLINE'`);
-    conditions.push(`COALESCE((metadata->>'fleetSize')::int, 0) > $${paramIndex}`);
+    conditions.push(
+      `COALESCE((metadata->>'fleetSize')::int, 0) > $${paramIndex}`,
+    );
     params.push(filters.minFleetSize);
     paramIndex += 1;
   }
@@ -137,9 +176,133 @@ export async function retrieveRelevantEntities(
   return hydrateHits(rows);
 }
 
+/**
+ * Multi-hop: airlines above fleet threshold whose Primary MRO / linked engine shop
+ * is a WARM or HOT Engine MRO prospect.
+ */
+async function retrieveFleetWithWarmPrimaryMro(
+  minFleetSize: number,
+  fits: OutreachFit[],
+  limit: number,
+): Promise<RetrievedHit[]> {
+  const [airlines, warmEngines] = await Promise.all([
+    prisma.airline.findMany({
+      where: { fleetSize: { gt: minFleetSize } },
+      include: {
+        primaryMro: {
+          include: {
+            engineMros: { include: { engineMro: true } },
+          },
+        },
+        engineMros: { include: { engineMro: true } },
+      },
+      orderBy: { fleetSize: "desc" },
+    }),
+    prisma.engineMro.findMany({
+      where: { outreachFit: { in: fits } },
+    }),
+  ]);
+
+  const warmIds = new Set(warmEngines.map((e) => e.id));
+  const hits: RetrievedHit[] = [];
+
+  for (const airline of airlines) {
+    const linkedWarm = new Map<
+      string,
+      (typeof warmEngines)[number] & { matchReason: string }
+    >();
+
+    for (const link of airline.engineMros) {
+      if (warmIds.has(link.engineMroId)) {
+        linkedWarm.set(link.engineMroId, {
+          ...link.engineMro,
+          matchReason: "Airline↔Engine MRO link",
+        });
+      }
+    }
+
+    for (const link of airline.primaryMro?.engineMros ?? []) {
+      if (warmIds.has(link.engineMroId) && !linkedWarm.has(link.engineMroId)) {
+        linkedWarm.set(link.engineMroId, {
+          ...link.engineMro,
+          matchReason: `Primary MRO ${airline.primaryMro?.name} ↔ warm engine shop`,
+        });
+      }
+    }
+
+    for (const engine of warmEngines) {
+      if (
+        airline.primaryMroName &&
+        namesLikelyMatch(airline.primaryMroName, engine.name) &&
+        !linkedWarm.has(engine.id)
+      ) {
+        linkedWarm.set(engine.id, {
+          ...engine,
+          matchReason: `Primary MRO name match: ${airline.primaryMroName} ≈ ${engine.name}`,
+        });
+      }
+    }
+
+    if (linkedWarm.size === 0) continue;
+
+    const warmList = Array.from(linkedWarm.values());
+    const warmSummary = warmList
+      .map((e) => `${e.name} (${e.outreachFit}, ${e.matchReason})`)
+      .join("; ");
+
+    hits.push({
+      entityType: "AIRLINE",
+      entityId: airline.id,
+      title: airline.name,
+      sourceDataset: airline.sourceDataset,
+      distance: 0,
+      card: airlineToCard(airline),
+      contextBlock: [
+        formatAirlineContext(airline),
+        `Warm/HOT primary-linked engine MRO(s): ${warmSummary}`,
+        `Cross-link query: fleet > ${minFleetSize} AND warm/hot primary MRO relationship`,
+      ].join("\n"),
+    });
+
+    for (const engine of warmList.slice(0, 1)) {
+      hits.push({
+        entityType: "ENGINE_MRO",
+        entityId: engine.id,
+        title: engine.name,
+        sourceDataset: engine.sourceDataset,
+        distance: 0.01,
+        card: engineMroToCard(engine),
+        contextBlock: [
+          formatEngineContext(engine),
+          `Linked airline: ${airline.name} (fleet ${airline.fleetSize})`,
+          `Link: ${engine.matchReason}`,
+        ].join("\n"),
+      });
+    }
+
+    if (hits.filter((h) => h.entityType === "AIRLINE").length >= limit) break;
+  }
+
+  // Prefer airline rows in the returned window; keep paired engines
+  const airlinesOnly = hits
+    .filter((h) => h.entityType === "AIRLINE")
+    .slice(0, limit);
+  const pairedEngines = hits.filter(
+    (h) =>
+      h.entityType === "ENGINE_MRO" &&
+      airlinesOnly.some((a) => h.contextBlock.includes(a.title)),
+  );
+
+  return [...airlinesOnly, ...pairedEngines].slice(0, Math.max(limit, limit + 4));
+}
+
 async function hydrateHits(rows: SearchDocRow[]): Promise<RetrievedHit[]> {
-  const airlineIds = rows.filter((r) => r.entityType === "AIRLINE").map((r) => r.entityId);
-  const engineIds = rows.filter((r) => r.entityType === "ENGINE_MRO").map((r) => r.entityId);
+  const airlineIds = rows
+    .filter((r) => r.entityType === "AIRLINE")
+    .map((r) => r.entityId);
+  const engineIds = rows
+    .filter((r) => r.entityType === "ENGINE_MRO")
+    .map((r) => r.entityId);
   const mroIds = rows.filter((r) => r.entityType === "MRO").map((r) => r.entityId);
 
   const [airlines, engines, mros] = await Promise.all([
@@ -166,14 +329,13 @@ async function hydrateHits(rows: SearchDocRow[]): Promise<RetrievedHit[]> {
     if (row.entityType === "AIRLINE") {
       const airline = airlineMap.get(row.entityId);
       if (!airline) continue;
-      const card = airlineToCard(airline);
       hits.push({
         entityType: "AIRLINE",
         entityId: airline.id,
         title: airline.name,
         sourceDataset: airline.sourceDataset,
         distance: Number(row.distance),
-        card,
+        card: airlineToCard(airline),
         contextBlock: formatAirlineContext(airline),
       });
     } else if (row.entityType === "ENGINE_MRO") {
@@ -325,6 +487,7 @@ export async function streamAnswerWithContext(
 
   const system = `You are AM Craft's aviation sales intelligence copilot.
 Answer ONLY using the provided context records. Never invent companies.
+When context includes cross-links (airline ↔ primary MRO ↔ warm engine MRO), explain those relationships clearly.
 Write a clear, helpful answer in plain prose (not JSON).
 Structure the reply as:
 1) A short summary (2-4 sentences)
@@ -355,7 +518,10 @@ Keep it concise and sales-useful.`;
     onToken(token);
   }
 
-  const parts = full.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const parts = full
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
   const summary = parts[0] || full || "No summary generated.";
   const reasoning =
     parts.slice(1).join("\n\n") ||

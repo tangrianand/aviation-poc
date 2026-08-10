@@ -46,6 +46,8 @@ export type SearchFilters = {
   outreachFit?: OutreachFit[];
   engineType?: string;
   warmProspects?: boolean;
+  /** Structured multi-hop retrieval across domain tables */
+  crossLink?: "fleet_warm_primary_mro";
 };
 
 export const EXAMPLE_PROMPTS = [
@@ -54,4 +56,5 @@ export const EXAMPLE_PROMPTS = [
   "Find companies in Europe.",
   "Show warm prospects.",
   "Find similar companies to Turkish Technic.",
+  "Which airlines operate more than 100 aircraft and have a warm prospect as primary MRO?",
 ] as const;
